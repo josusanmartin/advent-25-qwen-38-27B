@@ -5,11 +5,20 @@
 //! freely rotatable and flippable. A region fits iff its cells can host
 //! all required presents without overlap.
 //!
-//! Each region is solved by backtracking over a bitboard grid: always
-//! cover the first empty cell (row-major); for that cell, try every
-//! still-needed shape (largest first) in every orientation and every
-//! shape-cell that can land on it. Pruning:
+//! Cheap checks decide most regions outright, and they decide every
+//! region of the real input:
 //! - total present area must not exceed the region area;
+//! - slots (pigeonhole): tile the region with disjoint grid-aligned
+//!   `max_w x max_h` slots, where `max_w x max_h` is the largest
+//!   bounding box any present has in any orientation. Every present
+//!   fits inside every slot, so `total presents <= slots` proves a
+//!   packing exists (one present per slot) — no search needed;
+//! - per-shape area and bounding-box precheck.
+//!
+//! Regions that survive all cheap checks are solved by backtracking
+//! over a bitboard grid: always cover the first empty cell (row-major);
+//! for that cell, try every still-needed shape (largest first) in every
+//! orientation and every shape-cell that can land on it. Pruning:
 //! - components: flood-fill the empty cells; every empty component must
 //!   be fillable by whole presents, so (a) no component may be smaller
 //!   than the smallest remaining present, and (b) for a component of
@@ -53,90 +62,103 @@ struct Region {
 }
 
 fn parse(input: &str) -> Result<(Vec<Shape>, Vec<Region>), String> {
+    let bytes = input.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
     let mut raw: Vec<Vec<(u8, u8)>> = Vec::new();
     let mut regions: Vec<Region> = Vec::new();
+    let mut shape_row: u8 = 0;
     let mut in_shape = false;
-    let mut row: u8 = 0;
 
-    for line in input.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            in_shape = false;
+    // Scan numbers as we meet them; `i` advances past them.
+    macro_rules! scan_num {
+        () => {{
+            if i >= n || !bytes[i].is_ascii_digit() {
+                return Err("expected a digit".into());
+            }
+            let mut v = 0u32;
+            while i < n && bytes[i].is_ascii_digit() {
+                v = v.wrapping_mul(10).wrapping_add((bytes[i] - b'0') as u32);
+                i += 1;
+            }
+            v
+        }};
+    }
+
+    while i < n {
+        // Skip blank lines and stray whitespace.
+        while i < n && matches!(bytes[i], b'\n' | b'\r' | b' ' | b'\t') {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let c = bytes[i];
+        if c == b'#' || c == b'.' {
+            // Shape row: belongs to the current shape header.
+            if !in_shape {
+                return Err(format!("shape row '{}' before any header", c as char));
+            }
+            let mut x = 0u8;
+            while i < n && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                match bytes[i] {
+                    b'#' => raw.last_mut().unwrap().push((x, shape_row)),
+                    b'.' | b' ' => {}
+                    other => {
+                        return Err(format!(
+                            "bad shape row char '{}'",
+                            other as char
+                        ))
+                    }
+                }
+                x += 1;
+                i += 1;
+            }
+            shape_row += 1;
             continue;
         }
-        if let Some((head, rest)) = line.split_once(':') {
-            let head = head.trim();
-            if head.contains('x') {
-                in_shape = false;
-                let (ws, hs) = head
-                    .split_once('x')
-                    .ok_or_else(|| format!("bad region size '{}'", head))?;
-                let w: u8 = ws
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("bad width in '{}'", head))?;
-                let h: u8 = hs
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("bad height in '{}'", head))?;
-                if w == 0 || h == 0 || w >= 64 || h as usize > MAX_H {
-                    return Err(format!(
-                        "region {}x{} outside supported range",
-                        w, h
-                    ));
+        if c.is_ascii_digit() {
+            let first = scan_num!();
+            if i < n && bytes[i] == b':' {
+                // Shape header "N:".
+                i += 1;
+                raw.resize_with(first as usize + 1, Vec::new);
+                raw.last_mut().unwrap().clear();
+                shape_row = 0;
+                in_shape = true;
+                continue;
+            }
+            if i < n && bytes[i] == b'x' {
+                // Region line "WxH: c0 c1 c2 c3 c4 c5"; `first` is W.
+                let w = first;
+                i += 1;
+                let h = scan_num!();
+                if i >= n || bytes[i] != b':' {
+                    return Err(format!("bad region line (missing ':')"));
                 }
-                let nums: Vec<&str> = rest.split_whitespace().collect();
-                if nums.len() != 6 {
-                    return Err(format!(
-                        "expected 6 present counts in '{}', got {}",
-                        line,
-                        nums.len()
-                    ));
+                i += 1;
+                if w == 0 || h == 0 || w >= 64 || h as usize > MAX_H {
+                    return Err(format!("region {}x{} outside supported range", w, h));
                 }
                 let mut counts = [0u32; 6];
-                for (i, s) in nums.iter().enumerate() {
-                    counts[i] = s
-                        .parse()
-                        .map_err(|_| format!("bad count '{}' in '{}'", s, line))?;
+                for slot in counts.iter_mut() {
+                    while i < n && matches!(bytes[i], b' ' | b'\t') {
+                        i += 1;
+                    }
+                    *slot = scan_num!();
                 }
+                in_shape = false;
                 regions.push(Region {
-                    w,
-                    h,
+                    w: w as u8,
+                    h: h as u8,
                     counts,
                     total_area: 0,
                 });
                 continue;
             }
-            // Shape header "N:"
-            let idx: usize = head
-                .parse()
-                .map_err(|_| format!("bad shape index in '{}'", line))?;
-            raw.resize_with(idx + 1, || Vec::new());
-            raw[idx].clear();
-            in_shape = true;
-            row = 0;
-            continue;
+            return Err(format!("unexpected token after '{}'", first));
         }
-        if in_shape {
-            let cells = raw
-                .last_mut()
-                .ok_or_else(|| format!("shape row '{}' before any header", line))?;
-            if line.is_empty()
-                || !line
-                    .chars()
-                    .all(|c| c == '#' || c == '.' || c.is_ascii_whitespace())
-            {
-                return Err(format!("bad shape row '{}'", line));
-            }
-            for (x, c) in line.chars().enumerate() {
-                if c == '#' {
-                    cells.push((x as u8, row));
-                }
-            }
-            row += 1;
-        } else {
-            return Err(format!("unexpected line '{}'", line));
-        }
+        return Err(format!("unexpected char '{}'", c as char));
     }
 
     if raw.is_empty() {
@@ -171,7 +193,6 @@ fn parse(input: &str) -> Result<(Vec<Shape>, Vec<Region>), String> {
     }
     Ok((shapes, regions))
 }
-
 /// All distinct dihedral images of `cells`, normalized to the origin.
 fn build_orientations(cells: &[(u8, u8)]) -> Vec<Orient> {
     let mut seen: Vec<Vec<(i16, i16)>> = Vec::new();
@@ -535,26 +556,67 @@ fn group_by_size(regions: &[Region]) -> Vec<((u8, u8), Vec<usize>)> {
     groups
 }
 
+/// Largest bounding box any present has, over all shapes and
+/// orientations: a present of any shape in any orientation fits inside
+/// a `max_w x max_h` box.
+fn max_dims(shapes: &[Shape]) -> (u8, u8) {
+    shapes
+        .iter()
+        .flat_map(|s| s.orients.iter())
+        .fold((0u8, 0u8), |(mw, mh), o| (mw.max(o.w), mh.max(o.h)))
+}
+
+/// Count of disjoint grid-aligned `max_w x max_h` slots inside a
+/// `w x h` region. Every slot can host any single present, so
+/// `total presents <= slots` proves a packing exists (one present per
+/// slot) without any search.
+#[inline]
+fn slots(w: u8, h: u8, max_w: u8, max_h: u8) -> u64 {
+    (w as u64 / max_w as u64) * (h as u64 / max_h as u64)
+}
+
+/// Cheap per-region verdict: `Some(true)` when a packing is proved to
+/// exist, `Some(false)` when it is proved impossible, `None` when an
+/// exact search is needed.
+#[inline]
+fn cheap_verdict(shapes: &[Shape], region: &Region, max_w: u8, max_h: u8) -> Option<bool> {
+    let area = u32::from(region.w) * u32::from(region.h);
+    if region.total_area > area {
+        return Some(false);
+    }
+    if (region.counts.iter().sum::<u32>()) as u64 <= slots(region.w, region.h, max_w, max_h) {
+        // One present per slot: a valid packing, done.
+        return Some(true);
+    }
+    if region.total_area == 0 || !precheck(shapes, region, area) {
+        return Some(region.total_area == 0);
+    }
+    None
+}
+
 fn count_fit(shapes: &[Shape], regions: &[Region]) -> Result<u64, String> {
     let mut fit = 0u64;
+    let (max_w, max_h) = max_dims(shapes);
     for ((w, h), idxs) in group_by_size(regions) {
-        let table = build_table(shapes, w, h);
+        // The cheap checks decide most regions outright; only the rest
+        // need a placement table and a search.
+        let mut pending: Vec<usize> = Vec::new();
         for &i in &idxs {
+            match cheap_verdict(shapes, &regions[i], max_w, max_h) {
+                Some(true) => fit += 1,
+                Some(false) => {}
+                None => pending.push(i),
+            }
+        }
+        if pending.is_empty() {
+            continue;
+        }
+        let table = build_table(shapes, w, h);
+        for &i in &pending {
             let region = &regions[i];
-            let area = u32::from(region.w) * u32::from(region.h);
-            let res = if region.total_area > area {
-                Some((false, 0))
-            } else if region.total_area == 0 || !precheck(shapes, region, area) {
-                Some((if region.total_area == 0 { true } else { false }, 0))
-            } else {
-                region_fits_table(&table, shapes, region)
-            };
-            match res {
-                Some((ok, _)) => {
-                    if ok {
-                        fit += 1;
-                    }
-                }
+            match region_fits_table(&table, shapes, region) {
+                Some((true, _)) => fit += 1,
+                Some((false, _)) => {}
                 None => {
                     return Err(format!(
                         "region {} ({}x{}) exceeded the {}-node search budget; \
@@ -583,39 +645,55 @@ pub fn both(input: &str) -> Result<(u64, u64), String> {
     {
         crate::init_rayon_pool();
         use rayon::prelude::*;
-        let groups = group_by_size(&regions);
-        let results: Vec<Vec<Option<(bool, u64)>>> = groups
-            .par_iter()
-            .map(|((w, h), idxs)| {
-                let table = build_table(&shapes, *w, *h);
-                idxs
-                    .iter()
-                    .map(|&i| {
-                        let region = &regions[i];
-                        let area = u32::from(region.w) * u32::from(region.h);
-                        if region.total_area > area {
-                            Some((false, 0))
-                        } else if region.total_area == 0 || !precheck(&shapes, region, area)
-                        {
-                            Some((if region.total_area == 0 { true } else { false }, 0))
-                        } else {
-                            region_fits_table(&table, &shapes, region)
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
+        let (max_w, max_h) = max_dims(&shapes);
+        // A sequential cheap pass decides most regions; only the exact
+        // searches are parallelized (they are the only expensive part).
         let mut fit = 0u64;
-        for group in results {
-            for res in group {
-                match res {
-                    Some((true, _)) => fit += 1,
-                    Some((false, _)) => {}
-                    None => {
-                        return Err(format!(
-                            "a region exceeded the {}-node search budget; no verdict",
-                            NODE_BUDGET
-                        ))
+        let mut pending: Vec<(u8, u8, usize)> = Vec::new();
+        for (i, region) in regions.iter().enumerate() {
+            match cheap_verdict(&shapes, region, max_w, max_h) {
+                Some(true) => fit += 1,
+                Some(false) => {}
+                None => pending.push((region.w, region.h, i)),
+            }
+        }
+        if !pending.is_empty() {
+            pending.sort_unstable_by_key(|&(w, h, _)| (w, h));
+            // Contiguous runs of equal (w, h) after the sort.
+            let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+            let mut start = 0usize;
+            while start < pending.len() {
+                let mut end = start + 1;
+                while end < pending.len()
+                    && pending[end].0 == pending[start].0
+                    && pending[end].1 == pending[start].1
+                {
+                    end += 1;
+                }
+                groups.push(start..end);
+                start = end;
+            }
+            let results: Vec<Vec<Option<(bool, u64)>>> = groups
+                .par_iter()
+                .map(|range| {
+                    let (w, h) = (pending[range.start].0, pending[range.start].1);
+                    let table = build_table(&shapes, w, h);
+                    (range.start..range.end)
+                        .map(|i| region_fits_table(&table, &shapes, &regions[pending[i].2]))
+                        .collect()
+                })
+                .collect();
+            for group in results {
+                for res in group {
+                    match res {
+                        Some((true, _)) => fit += 1,
+                        Some((false, _)) => {}
+                        None => {
+                            return Err(format!(
+                                "a region exceeded the {}-node search budget; no verdict",
+                                NODE_BUDGET
+                            ))
+                        }
                     }
                 }
             }
