@@ -1,0 +1,17 @@
+[package]
+name = "advent-25"
+version = "0.1.0"
+edition = "2021"
+default-run = "advent-25"
+
+[dependencies]
+pprof = { version = "0.13", features = ["flamegraph"] }
+rayon = { version = "1.10", optional = true }
+
+[features]
+default = ["parallel"]
+parallel = ["rayon"]
+
+[profile.profiling]
+inherits = "release"
+debug = true

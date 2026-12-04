@@ -1,0 +1,14 @@
+/target/
+/output/
+*.rs.bk
+*.swp
+*.swo
+*.tmp
+*.log
+.DS_Store
+.idea/
+.vscode/
+
+day*_flame.svg
+day*_top.txt
+puzzles/
