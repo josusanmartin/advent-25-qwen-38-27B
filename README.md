@@ -163,25 +163,70 @@ processes × 100 iterations, median of medians). Side by side, medians of
 
 Reading the ratios honestly:
 
-- **Days 2–8 and 11 (2–9×) are mostly hardware.** The Ryzen 5 2600 is a
-  2019 6-core Zen+ part (3.4 GHz, ~47 GB/s DDR4); the M3 Max has roughly
-  2–3× the single-core speed and ~8× the memory bandwidth. Day 3's 2.2× is
-  essentially the raw CPU delta.
+- **Days 1–8 and 11 (2–13×) mix hardware with implementation.** The
+  Ryzen 5 2600 is a 2019 6-core Zen+ part (3.4 GHz, ~47 GB/s DDR4); the
+  M3 Max has roughly 2–3× the single-core speed and ~8× the memory
+  bandwidth. The same-hardware table below separates the two effects.
 - **Days 9, 10 and 12 exceed the hardware gap — those are algorithmic
-  differences**, and I did not consult my M3 Max 2025 solution code when
-  writing these solvers, so the gaps are only identified, not diagnosed.
-  Day 12: my per-size placement-table builds cost ~1.35 s total across the
-  250 distinct sizes (~0.22 s wall on six threads); the M3 Max number of
-  119 µs for 1,000 regions implies almost no per-region work at all.
-  Day 10: my exact branch-and-bound ILP solver averages ~0.7 ms per machine;
-  292 µs for 171 machines is ~1.7 µs each, which no general integer search
-  achieves, so the faster method must exploit structure I'm missing.
+  differences** (8.3×, 167× and 1 912× on identical hardware, per the
+  same-hardware table below). I did not consult the M3 Max 2025 solution
+  code when writing these solvers, so the gaps are identified, not
+  diagnosed. Day 12: my per-size placement-table builds cost ~1.35 s
+  total across the 250 distinct sizes (~0.22 s wall on six threads); the
+  M3 Max number of 119 µs for 1,000 regions implies almost no per-region
+  work at all. Day 10: my exact branch-and-bound ILP solver averages
+  ~0.7 ms per machine; 292 µs for 171 machines is ~1.7 µs each, which no
+  general integer search achieves, so the faster method must exploit
+  structure I'm missing.
 - **Measurement caveats.** The Ryzen numbers were measured on a shared
   machine whose background load (including the AI session that wrote this
   code) kept ~1 of 6 cores busy; a true quiet window was not available.
   Medians of 100 iterations are fairly robust to that, but sub-millisecond
   cells carry ±20–30% noise. The M3 Max numbers were measured under the
   author's usual quiet conditions.
+
+## Same-hardware comparison (both codebases on the Ryzen)
+
+The table above mixes two effects: the hardware delta and the difference
+between the two codebases. To isolate the latter, the M3 Max solution
+code was run unmodified on this machine (release build from the public
+repository, inputs identical apart from a trailing newline on day 10)
+and interleaved with this repository's binary: 7 pairs of runs, each a
+100-iteration benchmark process, alternating ref/mine so load drift
+cancels. Both sides are very stable across the 7 runs (per-day medians
+vary by less than 5%).
+
+| Day | Puzzle | This repo (Ryzen) | M3 solutions (Ryzen) | Ratio |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Secret Entrance | 228 µs | 59 µs | 3.9× |
+| 2 | Gift Shop | 69 µs | 27 µs | 2.6× |
+| 3 | Lobby | 278 µs | 201 µs | 1.4× |
+| 4 | Printing Department | 791 µs | 515 µs | 1.5× |
+| 5 | Cafeteria | 134 µs | 62 µs | 2.2× |
+| 6 | Trash Compactor | 475 µs | 147 µs | 3.2× |
+| 7 | Laboratories | 196 µs | 62 µs | 3.2× |
+| 8 | Playground | 6.68 ms | 3.18 ms | 2.1× |
+| 9 | Movie Theater | 16.05 ms | 1.93 ms | 8.3× |
+| 10 | Factory | 120.29 ms | 720 µs | 167× |
+| 11 | Reactor | 323 µs | 156 µs | 2.1× |
+| 12 | Christmas Tree Farm | 409.25 ms | 214 µs | 1 912× |
+| | **12 days, parallel wall** | **422.18 ms** | **3.70 ms** | 114× |
+| | **12 days, sequential** | **554.62 ms** | **7.33 ms** | 76× |
+
+Each cell is the median of the seven per-run medians. Identical
+hardware, so the ratios are pure codebase difference:
+
+- Days 1–7 and 11 differ by 1.4–3.9× — implementation-level
+  differences (parsing, data structures).
+- Day 8 differs by 2.1×.
+- Days 9, 10 and 12 differ by 8.3×, 167× and 1 912× — different
+  algorithms for the hard parts.
+
+Sanity check on the hardware delta: the M3 solutions' own numbers move
+only 1.6–4.4× between the M3 Max and this Ryzen (day 12: 119 µs →
+214 µs; day 10: 292 µs → 720 µs). The M3 comparison above therefore
+decomposes into hardware × algorithm: day 12 1.8× × 1 912×, day 10
+2.5× × 167×, day 9 3.7× × 8.3×.
 
 ## Reproduce the measurements
 
